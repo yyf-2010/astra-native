@@ -1,0 +1,107 @@
+:root {
+  color-scheme: dark;
+  --accent: #71e5c2;
+  --line: #2a333e;
+  --dim: #9baabb;
+  font: 14px/1.5 system-ui, sans-serif;
+  color: #ecf2f8;
+  background: #0c1016;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { width: min(1280px, 95%, calc(133.333dvh + 86px)); margin: auto; padding-bottom: 18px }
+header, .toolbar, footer, h1, h2, button, form, #status {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+header { height: 76px; gap: 13px }
+strong { font-size: 20px; letter-spacing: -.6px; white-space: nowrap }
+strong span, .online::before { color: var(--accent) }
+svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round }
+.brand { width: 33px; height: 33px; fill: var(--accent); stroke: none }
+.local { border-left: 1px solid var(--line); padding-left: 14px; color: var(--dim) }
+#status { margin-left: auto; min-width: 0; max-width: 35%; font-size: 13px; overflow-wrap: anywhere }
+#status::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: #edb971 }
+#status.online::before { background: currentColor; box-shadow: 0 0 9px #71e5c255 }
+main { display: grid; grid-template-columns: minmax(0,1fr) 312px; gap: 16px }
+section, dialog { background: #141a22; border: 1px solid var(--line); border-radius: 15px; overflow: hidden }
+h1, h2 { margin: 0; font-size: 15px; font-weight: 600 }
+h1 svg, h2 svg { color: var(--accent) }
+.toolbar { height: 58px; padding: 0 16px }
+#fps, #size { color: var(--dim); font: 12px ui-monospace, monospace }
+#fps { margin-right: auto; padding-left: 6px }
+button, select, input {
+  background: #202833;
+  color: inherit;
+  border: 1px solid #344050;
+  font: inherit;
+  font-size: 13px;
+  border-radius: 8px;
+  min-height: 34px;
+  padding: 5px 11px;
+}
+button, select { cursor: pointer; white-space: nowrap; justify-content: center }
+button:hover:enabled, select:hover { background: #2c3947 }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+:disabled { opacity: .5; cursor: default }
+.screen { position: relative; aspect-ratio: 4/3; background: #090d12 }
+canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; cursor: crosshair; outline: none }
+canvas.menu { cursor: default; touch-action: none }
+#cover {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at center, #192e32cc, transparent 70%),
+    radial-gradient(#25303a 1px, transparent 1px) center / 18px 18px, #0e141b;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  text-align: center;
+  padding: 15px;
+}
+#cover svg { width: 50px; height: 50px; margin-bottom: 18px; color: var(--accent) }
+#cover h2 { font-size: 20px }
+p { color: var(--dim); font-size: 13px; margin: 8px 0 22px }
+#start, #send { background: var(--accent); color: #0b241d; font-weight: 650; border: none }
+#start { padding: 10px 28px; font-size: 14px }
+#start:hover:enabled, #send:hover:enabled { background: #92f5d9 }
+footer { min-height: 42px; padding: 8px 16px; color: var(--dim); justify-content: space-between; font-size: 13px }
+#size { white-space: nowrap }
+aside, .chat { display: flex; flex-direction: column; gap: 16px; min-height: 0; min-width: 0 }
+aside section, dialog { padding: 16px }
+.actions, #bindings { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; margin: 14px 0 }
+.actions button, #bindings button { justify-content: space-between; padding: 7px 10px }
+kbd { font: 12px system-ui; color: #c6d2de; background: #11171f; padding: 2px 6px; border: 1px solid #35414e; border-radius: 5px }
+dl { border-top: 1px solid var(--line); padding-top: 12px; margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 7px; font-size: 13px }
+dt, #chatKeys { color: var(--dim) }
+dd, #chatKeys { margin-left: auto }
+#chatKeys { font-size: 12px; font-weight: 400 }
+.chat { flex: 1; min-height: 182px; gap: 12px }
+#events { height: 0; flex: 1; overflow: auto; overflow-wrap: anywhere; font-size: 13px; color: #c9d5e1 }
+#events:empty::after { content: "暂无消息"; color: var(--dim) }
+#events div { margin: 0 0 7px; white-space: pre-wrap }
+.error { color: #ffb58f }
+input { width: 0; flex: 1; background: #0e131a; height: 38px }
+#send { height: 38px }
+dialog { width: min(94%, 490px); color: inherit; overflow: auto }
+dialog::backdrop { background: #03070cc9 }
+dialog .toolbar { justify-content: space-between; padding: 0; height: auto }
+[aria-pressed=true] { border-color: var(--accent); color: var(--accent) }
+@media (max-width: 960px), (max-height: 675px) {
+  body { width: min(96%, 820px) }
+  main { grid-template-columns: 1fr }
+  aside { display: grid; grid-template-columns: 1fr 1fr }
+}
+@media (max-width: 650px) {
+  header { gap: 6px; height: 60px }
+  strong { font-size: 16px }
+  .brand { width: 24px }
+  .local, #settings svg, h1 svg { display: none }
+  .toolbar, footer { padding: 6px 9px; gap: 5px; flex-wrap: wrap; height: auto }
+  button, select { padding: 5px 7px }
+  #fps { padding: 0; font-size: 11px }
+  aside { grid-template-columns: 1fr }
+  .chat { height: 270px }
+  #cover svg { margin-bottom: 8px; width: 36px; height: 36px }
+  #bindings { grid-template-columns: 1fr }
+}

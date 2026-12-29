@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="astra-token" content="__ASTRA_TOKEN__">
+  <title>Astra Native · 本地控制台</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+<header>
+  <svg class="brand" viewBox="0 0 36 36" aria-hidden="true"><path d="M2 30 17 3h3l14 27-16-9-5 3 5-10-9 16Z"/></svg>
+  <strong>Astra <span>Native</span></strong>
+  <span class="local">本地控制台</span>
+  <span id="status" role="status">正在连接</span>
+  <button id="settings"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 10h1m2 0h1m2 0h1m2 0h2M8 14h8"/></svg>按键设置</button>
+</header>
+<main>
+  <section class="viewer" aria-label="游戏预览">
+    <div class="toolbar">
+      <h1><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/></svg>游戏画面</h1>
+      <output id="fps">— FPS</output>
+      <select id="resolution" aria-label="画面分辨率">
+        <option value="240">240 × 180</option>
+        <option value="480" selected>480 × 360</option>
+        <option value="960">960 × 720</option>
+      </select>
+      <button id="release" hidden>停止预览</button>
+    </div>
+    <div class="screen">
+      <canvas id="game" width="480" height="360" tabindex="0" aria-label="游戏画面，点击锁定鼠标"></canvas>
+      <div id="cover">
+        <svg viewBox="0 0 48 48"><path d="m24 3 20 11v21L24 46 4 35V14ZM4 14l20 11 20-11M24 25v21M14 9l20 11"/></svg>
+        <h2 id="title">预览已关闭</h2>
+        <p id="detail">仅在开启预览时请求画面，停止后会话保持在线。</p>
+        <button id="start" disabled>开启预览</button>
+      </div>
+    </div>
+    <footer><span id="hint">等待开启预览</span><span id="size"></span></footer>
+  </section>
+  <aside>
+    <section class="controls">
+      <h2><svg viewBox="0 0 24 24"><path d="M6 6h12q2 0 3 5l1 6q0 5-6-1H8q-6 6-6 1l1-6q1-5 3-5ZM6 11h5m-2.5-2.5v5M15 12h1m1-2h1"/></svg>操作</h2>
+      <div class="actions">
+        <button id="inventory">物品栏 <kbd></kbd></button>
+        <button id="camera">视角 <kbd></kbd></button>
+        <button id="swap">交换双手 <kbd></kbd></button>
+        <button id="map">地图 <kbd></kbd></button>
+      </div>
+      <dl id="guide"></dl>
+    </section>
+    <section class="chat">
+      <h2><svg viewBox="0 0 24 24"><path d="M21 5v12H9l-6 4V5ZM7 10h10m-10 3h6"/></svg>消息 <span id="chatKeys"></span></h2>
+      <div id="events" role="log" aria-label="聊天及系统消息"></div>
+      <form id="form">
+        <input id="message" aria-label="聊天或指令" placeholder="发送消息或 /指令" autocomplete="off" maxlength="256">
+        <button id="send" aria-label="发送"><svg viewBox="0 0 24 24"><path d="m3 10 18-7-7 18-3-8ZM11 13 21 3"/></svg></button>
+      </form>
+    </section>
+  </aside>
+</main>
+<dialog id="keys" aria-labelledby="keysTitle">
+  <div class="toolbar"><h2 id="keysTitle">按键设置</h2><button id="close">完成</button></div>
+  <p id="note" role="status"></p>
+  <div id="bindings"></div>
+  <button id="restore">恢复默认</button>
+</dialog>
+</body>
+</html>
