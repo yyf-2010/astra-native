@@ -101,6 +101,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME loopback COMMAND "${Python3_EXECUTABLE}" -IB
            "${CMAKE_CURRENT_SOURCE_DIR}/tests/loopback.py" "$<TARGET_FILE:astra-idle>")
   set_tests_properties(loopback PROPERTIES TIMEOUT 30)
+  add_test(NAME pack-session COMMAND "${Python3_EXECUTABLE}" -IB
+           "${CMAKE_CURRENT_SOURCE_DIR}/tests/pack_session.py" "$<TARGET_FILE:astra-idle>")
+  set_tests_properties(pack-session PROPERTIES TIMEOUT 60)
 endif()
 add_executable(dialog-test vendor/native-client/dialog_test.cpp)
 target_compile_options(dialog-test PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)

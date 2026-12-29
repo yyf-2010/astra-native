@@ -51,3 +51,13 @@ __pycache__/
 /resourcepacks/
 /BANK1/
 /BASE1/
+**/BASE1/
+**/BANK1/
+**/reports/
+*.pack.tmp
+*.ai1
+*.hd1
+*.abq
+*.aba
+*.age1
+*.amv1

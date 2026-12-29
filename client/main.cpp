@@ -602,7 +602,7 @@ class HeadlessRuntime final : public Runtime {
 // The input thread services one requested frame at a time. Never wait for
 // the browser or its socket on the protocol thread.
 void control_loop(HeadlessRuntime& runtime, std::atomic_bool& finished,
-                  mc::live::Scene& scene, int video) {
+                  mc::live::Scene& scene, int video, int bank_fd) {
     constexpr size_t count_pixels = mc::Renderer::width * mc::Renderer::height;
     mc::Buffer frame;
     astra::PreviewSkins skins;
@@ -628,18 +628,54 @@ void control_loop(HeadlessRuntime& runtime, std::atomic_bool& finished,
     }
     unsigned display_id=0;
     bool report_bank=false;
+    auto select_bank = [&](const uint8_t (&key)[32]) {
+        constexpr char digits[]="0123456789abcdef";
+        std::string next;
+        bool base=true;
+        for (uint8_t value:key) {
+            base &= value==0;
+            next+=digits[value>>4];
+            next+=digits[value&15];
+        }
+        if (base) next="base";
+        report_bank=true;
+        if (next!=bank) {
+            runtime.labels.invalidate();
+            runtime.hotbar.invalidate();
+            bank=std::move(next);
+            if (frame.data) {
+                // Render and compression have finished on this thread.
+                // Keep live player skins, poses and network state.
+                scene.materials_changed();
+                skins.switch_bank(bank);
+            }
+        }
+    };
     std::string pending;
     char bytes[512];
     while (!finished.load(std::memory_order_relaxed)) {
         if (frame.data && runtime.frame_time_us() >= expires) release();
-        pollfd descriptors[] = {{STDIN_FILENO, POLLIN, 0}, {video, POLLIN, 0}};
-        const int ready = ::poll(descriptors, 2, 200);
+        pollfd descriptors[] = {{STDIN_FILENO, POLLIN, 0}, {video, POLLIN, 0}, {bank_fd, POLLIN, 0}};
+        const int ready = ::poll(descriptors, 3, 200);
         if (ready < 0) {
             if (errno == EINTR) continue;
             runtime.command("STOP");
             return;
         }
         if (!ready) continue;
+        // Optional local supervisor. A separate datagram socket keeps bank
+        // changes atomic without interleaving bytes with the viewer's input.
+        if (descriptors[2].revents) {
+            uint8_t message[34]{};
+            const auto n=recv(bank_fd,message,sizeof message,MSG_DONTWAIT);
+            if (n==33 && message[0]=='B') {
+                uint8_t key[32];
+                std::memcpy(key,message+1,sizeof key);
+                select_bank(key);
+            } else if (n<=0 && !(n<0 && (errno==EINTR || errno==EAGAIN))) {
+                bank_fd=-1;
+            }
+        }
         if (descriptors[1].revents) {
             uint8_t request=0;
             auto got=read(video,&request,1);
@@ -689,27 +725,7 @@ void control_loop(HeadlessRuntime& runtime, std::atomic_bool& finished,
                     video=-1;
                     continue;
                 }
-                constexpr char digits[]="0123456789abcdef";
-                std::string next;
-                bool base=true;
-                for (uint8_t value:key) {
-                    base &= value==0;
-                    next+=digits[value>>4];
-                    next+=digits[value&15];
-                }
-                if (base) next="base";
-                report_bank=true;
-                if (next!=bank) {
-                    runtime.labels.invalidate();
-                    runtime.hotbar.invalidate();
-                    bank=std::move(next);
-                    if (frame.data) {
-                        // Render and compression have finished on this thread.
-                        // Keep live player skins, poses and network state.
-                        scene.materials_changed();
-                        skins.switch_bank(bank);
-                    }
-                }
+                select_bank(key);
             } else if (request == 'S') {
                 uint8_t bytes[astra::PreviewSkins::player_bytes];
                 if (recv(video,bytes,sizeof(bytes),MSG_WAITALL)!=ssize_t(sizeof(bytes))) {
@@ -839,6 +855,7 @@ Usage: astra-idle --host HOST --nick NAME [options]
                            Pin one HTTP pack origin (default disabled)
   --private-dialogs        Suppress dialog text output
   --video-fd N             Inherited bidirectional preview socket
+  --bank-fd N              Local datagram socket supplied by tools.pack_client
   --prison-fd N            Inherited route descriptor
   --help                   Show this help without contacting a server
 
@@ -853,7 +870,7 @@ int main(int argc, char** argv) {
     unsigned world_memory_mib = 6;
     unsigned world_radius = 4;
     unsigned port = 0;
-    unsigned video = 0;
+    unsigned video = 0, bank_fd = 0;
     unsigned prison_fd = 0;
     bool private_dialogs = false;
     std::vector<mc::TcpEndpoint> allowed;
@@ -889,6 +906,8 @@ int main(int argc, char** argv) {
             nick = v;
         else if (const char* v = value("--video-fd")) {
             if (!unsigned_value(v, video) || video < 3 || video > 1048576) return 2;
+        } else if (const char* v = value("--bank-fd")) {
+            if (bank_fd || !unsigned_value(v, bank_fd) || bank_fd < 3 || bank_fd > 1048576) return 2;
         } else if (const char* v = value("--prison-fd")) {
             if (!unsigned_value(v, prison_fd) || prison_fd<3 || prison_fd>1048576) return 2;
         } else if (const char* v = value("--port")) {
@@ -909,6 +928,12 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    if (bank_fd) {
+        int type=0;
+        socklen_t length=sizeof type;
+        if (bank_fd==video || bank_fd==prison_fd ||
+            getsockopt(int(bank_fd),SOL_SOCKET,SO_TYPE,&type,&length) || type!=SOCK_DGRAM) return 2;
+    }
     std::signal(SIGINT, signal_handler);
     std::signal(SIGTERM, signal_handler);
     std::signal(SIGPIPE, SIG_IGN);
@@ -916,7 +941,7 @@ int main(int argc, char** argv) {
     HeadlessRuntime runtime(nick);
     if (const char* slot=std::getenv("ASTRA_LOBBY_FD")) {
         unsigned fd=0;
-        if (unsigned_value(slot,fd) && fd>=3 && fd<=1048576 && fd!=video && fd!=prison_fd)
+        if (unsigned_value(slot,fd) && fd>=3 && fd<=1048576 && fd!=video && fd!=prison_fd && fd!=bank_fd)
             runtime.lobby_slot(int(fd));
     }
     if (prison_fd) {
@@ -978,7 +1003,7 @@ int main(int argc, char** argv) {
 
     std::atomic_bool finished{false};
     std::thread controls(control_loop, std::ref(runtime), std::ref(finished),
-                         std::ref(scene), video ? int(video) : -1);
+                         std::ref(scene), video ? int(video) : -1, bank_fd ? int(bank_fd) : -1);
     auto report = connect_once(resolved.endpoint, host, false);
     // Only an operator-provided, exact numeric match can receive transfer cookies.
     // Do not resolve a server-provided name or follow a second transfer.
