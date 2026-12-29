@@ -35,6 +35,9 @@ function render() {
   $("start").hidden = !drawn && active;
   $("release").hidden = !active;
   $("cover").hidden = drawn;
+  $("cacheHint").hidden = !state.cache_mib;
+  if (state.cache_mib) $("cacheHint").textContent =
+    `扩展缓存会在预览时额外占用最多 ${state.cache_mib} MiB 内存，停止预览后释放。`;
   $("message").disabled = !state.online;
   $("send").disabled = !state.online || sending;
   for (const name of controls) {
@@ -75,7 +78,7 @@ async function poll() {
 }
 
 // Convert explicitly from little endian. The native frame already contains all HUD layers.
-let pixels;
+let pixels, menuRevision = -1;
 function draw(buffer, width) {
   const height = width * 3 / 4;
   if (![240,480,960].includes(width) || buffer.byteLength !== width * height * 2)
@@ -114,6 +117,7 @@ async function preview(id) {
       }
       empty = 0;
       if (before === menu) {
+        menuRevision = Number(frame.headers.get("X-Menu-Revision") ?? -1);
         draw(bytes, Number(frame.headers.get("X-Width") || width));
         failures = 0;
         if (!drawn || (pending && !menuTimer)) {
@@ -133,7 +137,7 @@ async function preview(id) {
       if (id !== generation) return;
       if (++failures >= 3) return stop("无法获取画面，请检查分辨率后重试");
     }
-    await new Promise(resolve => setTimeout(resolve, failures ? 350 : Math.max(0, 50 - (performance.now() - start))));
+    await new Promise(resolve => setTimeout(resolve, failures ? 350 : Math.max(0, 1000 / Number($("rate").value) - (performance.now() - start))));
   }
 }
 $("start").onclick = () => {
@@ -182,7 +186,7 @@ function input(slot = -1, action = 0, point = [-1,-1,-1], pulse = 0) {
   dx = dy = 0;
   hover = null;
   if (queue.length >= 32) return stop("输入响应超时");
-  queue.push(fields);
+  queue.push({fields, revision:menuRevision});
   flush();
 }
 async function flush() {
@@ -190,11 +194,14 @@ async function flush() {
   busy = true;
   while (queue.length) {
     const id = generation;
-    const fields = queue.shift();
-    try { await post("input", {fields}); }
+    const {fields,revision} = queue.shift();
+    try {
+      if (fields[7] >= 2) await post("quick", {x:fields[5], y:fields[6], button:fields[7], revision});
+      else await post("input", {fields});
+    }
     catch (error) {
-      if (fields[7] >= 2 && error.message === "HTTP 400") {
-        log("服务拒绝了快速移动，物品未移动。", true);
+      if (fields[7] >= 2 && ["HTTP 400","HTTP 409"].includes(error.message)) {
+        log("窗口已变化，请核对物品后再操作。", true);
         continue;
       }
       if (id === generation) {

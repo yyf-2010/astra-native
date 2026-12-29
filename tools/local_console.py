@@ -21,7 +21,8 @@ FILES = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.js",
          "/style.css": "style.css"}
 TYPES = {"index.html": "text/html", "app.js": "text/javascript", "style.css": "text/css"}
 FRAMES = {240: b"F", 480: b"H", 960: b"U"}
-SCHEMAS = {"/api/state": set(), "/api/release": set(), "/api/frame": {"width"},
+SCHEMAS = {"/api/quick": {"x", "y", "button", "revision"},
+           "/api/state": set(), "/api/release": set(), "/api/frame": {"width"},
            "/api/input": {"fields"}, "/api/chat": {"text"}}
 
 
@@ -47,13 +48,18 @@ class Session:
         self.state = dict(online=False, ready=False, menu=False, slot=None, status="starting", stats={})
         self.sequence = 0
         self.ended = False
+        self.view = self.serial = self.revision = 0
+        self.offer = (0, 0)
         os.set_blocking(process.stdin.fileno(), False)
         video.settimeout(4)
 
     def update(self, event):
         kind = event.get("type")
         state = self.state
-        if kind == "end":
+        if kind == "merchant" and self.view and event.get("view") == self.view:
+            self.offer = (event["window"], event["revision"])
+            self.revision += 1
+        elif kind == "end":
             self.ended = True
             state.update(status=event.get("reason", "ended"), online=False, ready=False,
                          menu=False, slot=None, stats={})
@@ -70,6 +76,8 @@ class Session:
             if not isinstance(message, str):
                 return
             if name in ("STAGE", "LOGIN", "RESPAWN"):
+                self.revision += 1
+                self.offer = (0, 0)
                 stage = message if name == "STAGE" else "play"
                 state.update(status=stage, online=stage == "play", ready=False, menu=False, slot=None, stats={})
             elif name == "LOADED":
@@ -79,6 +87,9 @@ class Session:
                 if len(slot) == 1 and slot in "012345678":
                     state["slot"] = int(slot)
             elif name == "MENU":
+                self.serial = (self.serial + 1) & 0xffffffff
+                self.revision += 1
+                self.offer = (0, 0)
                 state["menu"] = message == "1"
             elif name in ("CHAT", "SYSTEM", "TEXT", "ACTION", "TITLE", "FEEDBACK",
                           "ITEM_RESULT", "MENU_ERROR", "TALK_ERROR", "TALK_SENT"):
@@ -119,6 +130,17 @@ class Session:
         with self.lock:
             if path == "/api/input":
                 self.write(input_line(body["fields"]))
+            elif path == "/api/quick":
+                x, y, button, revision = (body[k] for k in ("x", "y", "button", "revision"))
+                if (any(type(v) is not int for v in (x, y, button, revision)) or
+                        not 0 <= x < 240 or not 0 <= y < 180 or button not in (2, 3)):
+                    raise ValueError
+                if not self.view or not self.state["menu"] or revision != self.revision:
+                    return False
+                window, price = self.offer
+                self.sequence += 1
+                self.write(f"QUICK {self.view} {self.serial} {x} {y} {button} "
+                           f"{window} {price} {self.sequence}")
             elif path == "/api/chat":
                 text = body["text"]
                 if (not isinstance(text, str) or not text.strip()
@@ -141,6 +163,16 @@ class Session:
         # X has no reply. Never resume a stream after a partial frame.
         with self.video_lock:
             try:
+                with self.lock:
+                    if width is None:
+                        self.view = 0
+                        self.offer = (0, 0)
+                        self.revision += 1
+                    elif not self.view:
+                        self.view = secrets.randbelow(0xffffffff) + 1
+                        self.revision += 1
+                        self.video.sendall(b"V" + self.view.to_bytes(4, "little"))
+                    stamp = self.revision if self.state["menu"] else -1
                 if width is None:
                     self.video.sendall(b"X")
                     return
@@ -161,8 +193,8 @@ class Session:
                 if sys.byteorder != "little":
                     words = array("H", pixels)
                     words.byteswap()
-                    return words.tobytes()
-                return pixels
+                    pixels = words.tobytes()
+                return pixels, stamp
             except OSError:
                 self.video.close()
                 raise
@@ -189,7 +221,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, code, data=b"", mime="application/json", width=None):
+    def reply(self, code, data=b"", mime="application/json", width=None, stamp=-1):
         if isinstance(data, dict):
             data = json.dumps(data).encode()
         self.send_response(code)
@@ -198,8 +230,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
         if width:
             self.send_header("X-Width", str(width))
+            self.send_header("X-Menu-Revision", str(stamp))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
@@ -265,10 +298,10 @@ class Handler(BaseHTTPRequestHandler):
                 width = body["width"]
                 if type(width) is not int or width not in FRAMES:
                     return self.error(400)
-                pixels = session.preview(width)
-                if pixels is None:
+                frame = session.preview(width)
+                if frame is None:
                     return self.reply(204)
-                return self.reply(200, pixels, "application/octet-stream", width)
+                return self.reply(200, frame[0], "application/octet-stream", width, frame[1])
             if not session.control(self.path, body):
                 return self.error(409)
         except (ValueError, RecursionError):
@@ -304,6 +337,7 @@ def launch(args):
                               stderr=subprocess.DEVNULL) as proc:
             child.close()
             session = Session(proc, parent)
+            session.state["cache_mib"] = int({"performance": 4, "low": 0}.get(args.cache, args.cache or 0))
             reader = threading.Thread(target=session.read_events, daemon=True)
             reader.start()
             try:
@@ -330,7 +364,8 @@ def parse_args(argv=None):
     parser.add_argument("--nick", required=True)
     parser.add_argument("--port", type=int, help="Game port")
     parser.add_argument("--listen", type=int, default=8767, help="Loopback HTTP port")
-    parser.add_argument("--cache", choices=["low", "performance", *map(str, range(1, 17))])
+    parser.add_argument("--cache", help="Extra preview memory in MiB (low: 0, performance: 4). Released on stop.",
+                        choices=["low", "performance", *map(str, range(1, 17))])
     parser.add_argument("--adaptive-chunks", action="store_true")
     parser.add_argument("--pack-root", type=Path, help="Initialized private pack cache")
     args = parser.parse_args(argv)

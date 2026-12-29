@@ -26,6 +26,11 @@
         <option value="480" selected>480 × 360</option>
         <option value="960">960 × 720</option>
       </select>
+      <select id="rate" aria-label="预览目标帧率">
+        <option value="20">20 FPS</option>
+        <option value="30" selected>30 FPS</option>
+        <option value="60">60 FPS</option>
+      </select>
       <button id="release" hidden>停止预览</button>
     </div>
     <div class="screen">
@@ -33,6 +38,7 @@
       <div id="cover">
         <svg viewBox="0 0 48 48"><path d="m24 3 20 11v21L24 46 4 35V14ZM4 14l20 11 20-11M24 25v21M14 9l20 11"/></svg>
         <h2 id="title">预览已关闭</h2>
+        <p id="cacheHint" hidden></p>
         <p id="detail">仅在开启预览时请求画面，停止后会话保持在线。</p>
         <button id="start" disabled>开启预览</button>
       </div>

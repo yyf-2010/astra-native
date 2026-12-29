@@ -144,11 +144,28 @@ class Synthetic(HTTPTest):
         self.assertEqual(self.state()["status"], "user")
         self.assertFalse(self.state()["ready"])
 
+    def test_shift_window(self):
+        self.session.update(dict(type="notice", name="MENU", message="1"))
+        body = dict(x=4, y=6, button=2, revision=self.session.revision)
+        self.request("/api/quick", body, 409)
+        self.session.view = 90
+        self.request("/api/quick", body)
+        self.assertEqual(self.lines.readline(), b"QUICK 90 1 4 6 2 0 0 1\n")
+        self.session.update(dict(type="merchant", view=90, window=2, revision=22))
+        self.request("/api/quick", body, 409)
+        body.update(revision=self.session.revision)
+        self.request("/api/quick", body)
+        self.assertEqual(self.lines.readline(), b"QUICK 90 1 4 6 2 2 22 2\n")
+        self.session.update(dict(type="notice", name="MENU", message="0"))
+        self.request("/api/quick", body, 409)
+        self.request("/api/quick", dict(body, button=0), 400)
+
     def test_frames(self):
         for bad in (0, 241, 240.0, "240"):
             self.request("/api/frame", {"width": bad}, 400)
         self.peer.sendall(b"-")
         self.request("/api/frame", {"width": 240}, 204)
+        self.assertEqual(self.peer.recv(5), b"V" + self.session.view.to_bytes(4, "little"))
         self.assertEqual(self.peer.recv(1), b"F")
         for width, code in ((240, b"F"), (480, b"H"), (960, b"U")):
             raw = (0x1234).to_bytes(2, sys.byteorder) * (width * width * 3 // 4)
