@@ -43,6 +43,8 @@ def scene(sock):
     w.send(sock,b"\x46\2"+struct.pack(">6d2fI",8.5,6,1.5,0,0,0,0,10,0))
     for i,item in enumerate((1,35,899,1029,1244)):
         w.send(sock,b"\x6a"+w.var(i)+w.var(5+i)+w.var(item)+b"\0\0")
+    w.send(sock,b"\x26\x03"+struct.pack(">f",0.0))
+    w.send(sock,b"\x66"+struct.pack(">fBf",17,15,9.0))
     line="本地模拟场景已就绪".encode()
     w.send(sock,b"\x77\x08"+struct.pack(">H",len(line))+line+b"\0")
 

@@ -156,7 +156,21 @@ void test_preview_hud() {
         assert(std::all_of(row,row+size,[](auto p){ return p==PreviewHud::rgb(0x353331); }));
     }
     assert(pixel(54,624)!=pixel(906,624));
-    assert(pixel(48,624)!=pixel(48+32,616));
+    assert(pixel(52,624)!=pixel(52,610));
+    v.health=1;
+    v.food=3;
+    v.saturation10=10;
+    bar.draw(inv,v,true,icons);
+    assert(pixel(54,624)!=pixel(66,624));
+    assert(pixel(904,620)!=pixel(840,620));
+    const auto ring=pixel(912,624), plain=pixel(886,624);
+    assert(ring!=plain);
+    v.saturation10=20;
+    bar.draw(inv,v,true,icons);
+    assert(pixel(886,624)!=plain && pixel(912,624)==ring);
+    v.saturation10=0;
+    bar.draw(inv,v,true,icons);
+    assert(pixel(912,624)==plain && pixel(886,624)==plain);
     assert(pixel(480,388)!=untouched);
     assert(std::find(bar.pixels+152*Renderer::scale*width,bar.pixels+width*height,untouched)==bar.pixels+width*height);
     assert(pixels.front()==untouched && pixels.back()==untouched);

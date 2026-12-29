@@ -48,6 +48,8 @@ struct View {
     bool experience_known = false;
     int air = 300;
     bool submerged = false;
+    // Tenths of a point, unknown until the first update after login/respawn.
+    int saturation10 = -1;
     bool show_air() const { return submerged || air < 300; }
 };
 // Borrowed only during player_info(). Absent actions leave existing fields
@@ -221,7 +223,7 @@ class Scene final : public Events {
         bool present = false;
     } bar_;
     float health_ = 20, experience_ = 0;
-    int food_ = 20, level_ = 0;
+    int food_ = 20, level_ = 0, saturation10_ = -1;
     bool experience_known_ = false;
     void publish(Change change = Change::update);
     bool enter(const Registry&, int dim, int mode, bool respawning);

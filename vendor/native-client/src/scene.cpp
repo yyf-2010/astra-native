@@ -207,7 +207,7 @@ void Scene::publish(Change change) {
            experience_, food_,     mode_,     player_.slot,    player_.grounded, loaded_,
            player_.mining_fill(), player_.in_water(), player_.swimming(), camera_, avatar_skin_, level_,
            experience_known_, entities_.self_air(),
-           loaded_ && player_.eyes_underwater(terrain_)};
+           loaded_ && player_.eyes_underwater(terrain_), saturation10_};
     if (v.loaded && (!stats_.view.loaded || stats_.view.slot != v.slot || stats_.view.camera != v.camera)) {
         const char focus[] = {char('0' + v.slot), ' ', char('0' + v.camera), 0};
         notice("FOCUS", focus);
@@ -358,6 +358,7 @@ bool Scene::enter(const Registry& registry, int dim, int mode, bool respawning) 
     player_.reset(mode_, entity_);
     health_ = 20;
     food_ = 20;
+    saturation10_ = -1;
     experience_ = 0;
     level_ = 0;
     experience_known_ = false;
@@ -627,8 +628,10 @@ PlayHandling Scene::accept(int id, const uint8_t* data, size_t size, const Regis
             if (r.real(mode)) mode_ = int(mode);
         }
         if (id == 0x66) {
-            if (!r.real(health_) || !r.var(a)) return bad;
+            float saturation;
+            if (!r.real(health_) || !r.var(a) || !r.real(saturation)) return bad;
             food_ = a;
+            saturation10_ = int(std::round(std::clamp(saturation,0.f,float(std::clamp(a,0,20)))*10));
             if (health_ <= 0) {
                 // A death closes the local overlay. Do not send a stale menu
                 // click or sign draft, and keep the respawn key reachable.

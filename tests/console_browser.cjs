@@ -24,6 +24,16 @@ assert.match(url,/^http:\/\/127\.0\.0\.1:\d+\/$/);
     }
     await page.waitForFunction(()=>document.getElementById("events").textContent.includes("本地模拟"));
     await page.waitForFunction(()=>parseInt(document.getElementById("fps").textContent)>0);
+    // The synthetic peer sent 9 saturation points. Ring five must be a
+    // clockwise half circle. Ring four is complete, ring six is absent.
+    await page.waitForFunction(()=>{
+      const ctx=document.querySelector("#game").getContext("2d");
+      const gold=x=>{
+        const [r,g,b]=ctx.getImageData(x,624,1,1).data;
+        return r>200 && g>120 && b<110;
+      };
+      return gold(790) && gold(785) && !gold(758) && !gold(753);
+    });
     if(process.env.ASTRA_SHOT)await page.screenshot({path:process.env.ASTRA_SHOT});
     await page.locator("#game").focus();
     await page.keyboard.press("r");

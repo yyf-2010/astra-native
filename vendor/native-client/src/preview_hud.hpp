@@ -85,22 +85,94 @@ struct PreviewHud {
             }
         }
     }
-    void meters(const View& v) const {
-        constexpr auto red=rgb(0xff727b), amber=rgb(0xffbd61), green=rgb(0x80eabb);
-        rect(0,608,960,32,rgb(0x0c1723));
-        // Ten units with an independent half fill. The number in the middle
-        // is personal experience, never a guessed server rank.
-        for (int i=0;i<20;++i) {
-            const int x=48+i*14+i/2*4;
-            rect(x,618,14,12,v.health>i ? red : rgb(0x422f3e));
-            rect(960-x-14,618,14,12,v.food>i ? amber : rgb(0x453a33));
-            if (v.health>i) rect(x,618,14,2,rgb(0xffafaa));
-            if (v.food>i) rect(960-x-14,618,14,2,rgb(0xffde87));
+    // The local desktop preview and older viewers use RGB565. Rasterize the
+    // curved icons once, then blit them without evaluating paths per frame.
+    // The browser-drawn hotbar bypasses this function entirely.
+    struct Vitals {
+        static constexpr int side=8*scale;
+        struct Tile {
+            uint16_t pixels[side][side];
+        };
+        Tile hearts[3], meals[3], gold;
+        uint8_t phase[side][side];
+        static unsigned heart(float x,float y,bool lit) {
+            const float u=std::abs(x);
+            auto inside=[&](float r) {
+                const float dx=u-5.4f,dy=y+3.4f;
+                return dx*dx+dy*dy<r*r ||
+                    (y>=-3.4f && dy>=dx && u+y<2.f+1.4142f*r);
+            };
+            if (!inside(7.2f)) return 0x0c1723;
+            if (!inside(5.9f)) return lit ? 0xff9098 : 0x865362;
+            if (!lit) return 0x442c40;
+            if ((x+6)*(x+6)+(y+6)*(y+6)<3.7f) return 0xffefea;
+            return y>4 ? 0xc82550 : y>-2 ? 0xf83f61 : 0xff6878;
         }
-        rect(18,622,18,6,red);
-        rect(24,616,6,18,red);
-        for (int j=0;j<5;++j) rect(924+2*j,618+2*j,12,2,amber);
-        rect(936,628,4,4,amber);
+        static unsigned meal(float x,float y,bool lit) {
+            // Local coordinates along the bone and across the roast.
+            const float u=(x-y)*.7071f, v=(x+y)*.7071f;
+            const float a=u-3.2f, b=u+8, c=std::abs(v)-1.6f;
+            const float meat=a*a/53+v*v/39;
+            if (meat<1 || (u>=-6 && u<0 && std::abs(v)<4+.35f*u)) {
+                if (!lit) return 0x785645;
+                if (v< -2 && u>1 && u<6 && meat<.7f) return 0xffedb5;
+                if (v>2 || u< -3) return 0xbb5028;
+                return v> -1 ? 0xed732c : 0xffaa41;
+            }
+            if ((u>=-8 && u<0 && std::abs(v)<1.6f) || b*b+c*c<4.5f)
+                return lit ? 0xffecd1 : 0x877267;
+            return 0x0c1723;
+        }
+        Vitals() {
+            for (int j=0;j<side;++j) for (int i=0;i<side;++i) {
+                const float angle=std::atan2(i+.5f-side/2,side/2-j-.5f);
+                phase[j][i]=uint8_t((angle<0 ? angle+6.2831853f : angle)*(20/6.2831853f));
+                auto sample=[&](auto paint) {
+                    unsigned r=0,g=0,b=0;
+                    for (int sy=0;sy<4;++sy) for (int sx=0;sx<4;++sx) {
+                        const float x=(4*i+sx+.5f)/scale-16, y=(4*j+sy+.5f)/scale-16;
+                        const unsigned col=paint(x,y);
+                        r+=col>>16; g+=(col>>8)&255; b+=col&255;
+                    }
+                    return rgb((r/16)<<16 | (g/16)<<8 | b/16);
+                };
+                for (int k=0;k<3;++k) {
+                    hearts[k].pixels[j][i]=sample([&](float x,float y){return heart(x,y,k==2 || (k==1 && x<0));});
+                    meals[k].pixels[j][i]=sample([&](float x,float y){return meal(x,y,k==2 || (k==1 && x>=0));});
+                }
+                gold.pixels[j][i]=sample([](float x,float y) {
+                    const float d=x*x+y*y;
+                    return d>=144 && d<=210.25f ? (y<0 ? 0xffea85u : 0xffb62fu) : 0x0c1723u;
+                });
+            }
+        }
+    };
+    void vitals(const View& v) const {
+        static const Vitals art;
+        const int hp=std::isfinite(v.health) ? int(std::ceil(std::clamp(v.health,0.f,20.f))) : 0;
+        const int food=std::clamp(v.food,0,20);
+        number(hp>=10 ? 36 : 30,617,hp,rgb(0xff9ca5));
+        number(food>=10 ? 946 : 940,617,food,rgb(0xffcc82));
+        for (int i=0;i<10;++i) {
+            const auto& heart=art.hearts[std::clamp(hp-2*i,0,2)];
+            const auto& meal=art.meals[std::clamp(food-2*i,0,2)];
+            const int fill=std::clamp(v.saturation10,0,10*food)-20*i;
+            for (int j=0;j<Vitals::side;++j) {
+                auto* row=pixels+(px(608)+j)*width;
+                std::copy_n(heart.pixels[j],Vitals::side,row+px(44+32*i));
+                auto* dst=row+px(884-32*i);
+                std::copy_n(meal.pixels[j],Vitals::side,dst);
+                if (fill>0) for (int k=0;k<Vitals::side;++k) {
+                    const auto color=art.gold.pixels[j][k];
+                    if (color!=rgb(0x0c1723) && art.phase[j][k]<fill) dst[k]=color;
+                }
+            }
+        }
+    }
+    void meters(const View& v) const {
+        constexpr auto green=rgb(0x80eabb);
+        rect(0,608,960,32,rgb(0x0c1723));
+        vitals(v);
         if (v.show_air()) breath(v.air);
         if (!v.experience_known) return;
         const unsigned level=unsigned(std::max(0,v.level));
