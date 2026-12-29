@@ -1,5 +1,6 @@
 // Standalone offline renderer probe. terrain_water.py compares two builds.
 #include "renderer.hpp"
+#include "preview_cache.hpp"
 #include "world.hpp"
 #include <algorithm>
 #include <chrono>
@@ -95,6 +96,7 @@ void run(int scene, int repeats, bool dump) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (std::getenv("ASTRA_TEST_EXPANDED")) mc::preview_cache_mib = 4;
     const int repeats = argc > 1 ? std::atoi(argv[1]) : 1;
     for (int scene : {1,2}) run(scene, std::max(1,repeats), repeats == 0);
 }

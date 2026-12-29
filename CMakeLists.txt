@@ -32,7 +32,7 @@ if(ASTRA_P4_SOURCE_DIR)
       block_motion.hpp block_renderer.inc chat.cpp chat.hpp disk_arena.cpp disk_arena.hpp
       dialog.cpp dialog.hpp entities.hpp entity_layer.hpp entity_layer.inc entity_objects.inc entity_variants.inc
       entity_gear.inc live_client.cpp live_client.hpp live_wire.hpp mob_variants.hpp preview_gear.hpp
-      item_preview.hpp native_memory.hpp pack_layers.hpp pack_transfer.cpp pack_transfer.hpp preview_hud.hpp raster.hpp renderer.cpp renderer.hpp
+      item_preview.hpp native_memory.hpp pack_layers.hpp pack_transfer.cpp pack_transfer.hpp chunk_rate.hpp preview_cache.hpp preview_hud.hpp raster.hpp renderer.cpp renderer.hpp
       scene.cpp scene.hpp server_pack.cpp server_pack.hpp slot_icons.inc tcp_transport.cpp tcp_transport.hpp
       world.cpp world.hpp)
   file(GLOB modules CONFIGURE_DEPENDS RELATIVE "${ASTRA_VENDOR}" "${ASTRA_VENDOR}/*")
@@ -222,4 +222,25 @@ if(ASTRA_P4_SOURCE_DIR)
     add_test(NAME p4-${module} COMMAND p4-${module}
              "${ASTRA_P4_SOURCE_DIR}/evidence/local-acceptance/attempt-04")
   endforeach()
+endif()
+
+add_executable(preview-cache-test tests/preview_cache.cpp)
+target_link_libraries(preview-cache-test PRIVATE astra_protocol)
+target_compile_options(preview-cache-test PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+add_test(NAME preview-cache COMMAND preview-cache-test)
+
+foreach(name IN ITEMS decode restore traffic water)
+  add_executable(terrain-${name}-test tests/terrain_${name}.cpp)
+  target_link_libraries(terrain-${name}-test PRIVATE astra_protocol)
+  target_compile_options(terrain-${name}-test PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  add_test(NAME terrain-${name} COMMAND terrain-${name}-test)
+endforeach()
+if(Python3_Interpreter_FOUND)
+  add_test(NAME preview-policy COMMAND "${Python3_EXECUTABLE}" -IB
+           "${CMAKE_CURRENT_SOURCE_DIR}/tests/preview_policy.py" "$<TARGET_FILE:astra-idle>")
+  set_tests_properties(preview-policy PROPERTIES TIMEOUT 35)
+  add_test(NAME local-console COMMAND "${CMAKE_COMMAND}" -E env
+           "ASTRA_TEST_CLIENT=$<TARGET_FILE:astra-idle>" "${Python3_EXECUTABLE}" -IB
+           "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_local_console.py")
+  set_tests_properties(local-console PROPERTIES TIMEOUT 45)
 endif()

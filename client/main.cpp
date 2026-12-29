@@ -11,6 +11,7 @@
 #include "merchant_panel.hpp"
 #include "menu_labels.hpp"
 #include "hotbar.hpp"
+#include "preview_cache.hpp"
 #include "item_preview.hpp"
 #include "preview_skins.hpp"
 #include "spatial_frame.hpp"
@@ -602,7 +603,8 @@ class HeadlessRuntime final : public Runtime {
 // The input thread services one requested frame at a time. Never wait for
 // the browser or its socket on the protocol thread.
 void control_loop(HeadlessRuntime& runtime, std::atomic_bool& finished,
-                  mc::live::Scene& scene, int video, int bank_fd) {
+                  mc::live::Scene& scene, int video, int bank_fd, unsigned cache_mib) {
+    mc::preview_cache_mib=cache_mib;
     constexpr size_t count_pixels = mc::Renderer::width * mc::Renderer::height;
     mc::Buffer frame;
     astra::PreviewSkins skins;
@@ -646,7 +648,8 @@ void control_loop(HeadlessRuntime& runtime, std::atomic_bool& finished,
             if (frame.data) {
                 // Render and compression have finished on this thread.
                 // Keep live player skins, poses and network state.
-                scene.materials_changed();
+                // Surface classification depends on the active resource pack.
+                scene.release_preview();
                 skins.switch_bank(bank);
             }
         }
@@ -847,6 +850,8 @@ constexpr const char* usage=R"(Astra Native | Minecraft Java 1.21.11 | protocol 
 Usage: astra-idle --host HOST --nick NAME [options]
   --port PORT              Override the discovered port
   --world-memory-mib N     Terrain cache in MiB (2..20, default 6)
+  --adaptive-chunks        Adapt chunk batch requests (1..4 per tick, default fixed 2)
+  --preview-cache-mib N    Extra terrain reuse while viewing (0..16, default 0)
   --world-radius N         Chunk radius (1..12, default 4)
   --p4-disk-window         File-backed cache in a private ASTRA_PACK_DIR
   --allow-transfer IP:PORT Allow one handoff to a named IPv4 endpoint
@@ -867,7 +872,7 @@ Type STOP on its own line to end a session. Events use JSON Lines on stdout.
 int main(int argc, char** argv) {
     const char* host = nullptr;
     const char* nick = nullptr;
-    unsigned world_memory_mib = 6;
+    unsigned world_memory_mib = 6, cache_mib = 0;
     unsigned world_radius = 4;
     unsigned port = 0;
     unsigned video = 0, bank_fd = 0;
@@ -875,7 +880,7 @@ int main(int argc, char** argv) {
     bool private_dialogs = false;
     std::vector<mc::TcpEndpoint> allowed;
     mc::TcpEndpoint pack_origin{};
-    bool p4_disk_window = false;
+    bool p4_disk_window = false, adaptive_chunks = false;
     for (int i = 1; i < argc; ++i) {
         auto value = [&](const char* option) -> const char* {
             if (std::strcmp(argv[i], option) || i + 1 == argc) return nullptr;
@@ -898,6 +903,8 @@ int main(int argc, char** argv) {
             }
         } else if (!std::strcmp(argv[i], "--private-dialogs"))
             private_dialogs = true;
+        else if (!std::strcmp(argv[i], "--adaptive-chunks"))
+            adaptive_chunks = true;
         else if (!std::strcmp(argv[i], "--p4-disk-window"))
             p4_disk_window = true;
         else if (const char* v = value("--host"))
@@ -913,7 +920,9 @@ int main(int argc, char** argv) {
         } else if (const char* v = value("--port")) {
             if (!unsigned_value(v, port) || port==0 || port > 65535) return 2;
         }
-        else if (const char* v = value("--world-memory-mib")) {
+        else if (const char* v = value("--preview-cache-mib")) {
+            if (!unsigned_value(v, cache_mib) || cache_mib > 16) return 2;
+        } else if (const char* v = value("--world-memory-mib")) {
             if (!unsigned_value(v, world_memory_mib)) return 2;
         } else if (const char* v = value("--world-radius")) {
             if (!unsigned_value(v, world_radius)) return 2;
@@ -966,6 +975,7 @@ int main(int argc, char** argv) {
                  (resolved.via_srv ? "true}" : "false}"));
 
     mc::live::Scene scene(runtime);
+    scene.set_adaptive_chunks(adaptive_chunks);
     runtime.scene_stats = &scene.metrics();
     if (!scene.init_headless(size_t(world_memory_mib) * 1024 * 1024, int(world_radius), p4_disk_window)) {
         runtime.emit("{\"type\":\"end\",\"reason\":\"headless-init\"}");
@@ -1003,7 +1013,7 @@ int main(int argc, char** argv) {
 
     std::atomic_bool finished{false};
     std::thread controls(control_loop, std::ref(runtime), std::ref(finished),
-                         std::ref(scene), video ? int(video) : -1, bank_fd ? int(bank_fd) : -1);
+                         std::ref(scene), video ? int(video) : -1, bank_fd ? int(bank_fd) : -1, cache_mib);
     auto report = connect_once(resolved.endpoint, host, false);
     // Only an operator-provided, exact numeric match can receive transfer cookies.
     // Do not resolve a server-provided name or follow a second transfer.

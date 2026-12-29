@@ -5,6 +5,7 @@
 #include "block_motion.hpp"
 #include "entities.hpp"
 #include "native_memory.hpp"
+#include "preview_cache.hpp"
 #include "world.hpp"
 
 #include <algorithm>
@@ -475,12 +476,9 @@ struct SurfaceCache {
     static constexpr unsigned capacity = 144;
     // Include diagonal frustum corners at the longer Linux preview range.
     static constexpr int side = Renderer::scale >= 2 ? 15 : 9;
-    uint8_t directory[side * side * side]{};
-    unsigned cursor = 0;
-    SurfacePage pages[capacity];
+    PreviewPages<SurfacePage,side,capacity> pages;
     uint8_t shape[29671]{};
     SurfaceCache() {
-        for (auto& page : pages) page.source = 0;
         shape[0] = 1;
     }
 };
@@ -1007,13 +1005,8 @@ SurfacePage& Renderer::Data::page(Cell low, World::SectionView section) {
     constexpr auto side = SurfaceCache::side;
     const auto index = [](int n) { return ((n >> 4) % side + side) % side; };
     const int coord = index(low.x) + (index(low.z) + index(low.y)*side)*side;
-    auto& slot = surfaces.directory[coord];
-    const bool replace = surfaces.pages[slot].source != section.generation;
-    if (replace) {
-        slot = uint8_t(surfaces.cursor);
-        surfaces.cursor = (surfaces.cursor + 1) % SurfaceCache::capacity;
-    }
-    auto& m = surfaces.pages[slot];
+    auto& m = surfaces.pages.lookup(unsigned(coord),low.x,low.y,low.z,section);
+    const bool replace = m.source != section.generation;
     if (replace) {
         m.source = section.generation;
         std::memset(m.valid, 0, sizeof(m.valid));
