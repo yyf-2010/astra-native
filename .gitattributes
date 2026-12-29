@@ -1,0 +1,5 @@
+* text=auto eol=lf
+# The native core is part of the project, kept at its original include path.
+vendor/native-client/src/** linguist-vendored=false
+*.inc linguist-language=C++
+vendor/native-client/src/*_table.inc linguist-generated=true
