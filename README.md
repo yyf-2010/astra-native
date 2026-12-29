@@ -2,9 +2,9 @@
 
 面向 Minecraft Java 版 **1.21.11（协议 774）** 的 C++20 无头客户端，支持按需画面预览和自动转换服务器资源包。关闭预览后会话保持在线。一个进程维持一个会话，控制器通过标准输入发送命令，通过标准输出接收 JSON Lines 事件。需要画面时，控制器可以通过本地套接字按帧请求预览。
 
-A headless C++20 client for Minecraft Java Edition 1.21.11. It runs without a JVM or a desktop session. An optional [Python companion](docs/PACKS.md) compiles server resource packs and switches textures between preview frames. Use the [offline smoke test](tests/loopback.py) to exercise the wire protocol and renderer, or see the [controller guide](docs/CONTROL.md) to integrate a frontend.
+A headless C++20 client for Minecraft Java Edition 1.21.11. It runs without a JVM or a desktop session. The optional [local browser console](#本地浏览器控制台) supports on-demand preview, keyboard, mouse and chat on loopback. Extra preview cache increases memory use while viewing and defaults to zero. An optional [Python companion](docs/PACKS.md) compiles server resource packs and switches textures between preview frames. Use the [offline smoke test](tests/loopback.py) to exercise the wire protocol and renderer, or see the [controller guide](docs/CONTROL.md) to integrate a frontend.
 
-[快速构建](#快速构建) · [本地联测](#本地联测) · [服务器资源包](docs/PACKS.md) · [接入控制器](docs/CONTROL.md) · [源码许可](LICENSE) · [第三方说明](THIRD_PARTY_NOTICES.md)
+[快速构建](#快速构建) · [本地控制台](#本地浏览器控制台) · [本地联测](#本地联测) · [服务器资源包](docs/PACKS.md) · [接入控制器](docs/CONTROL.md) · [源码许可](LICENSE) · [第三方说明](THIRD_PARTY_NOTICES.md)
 
 ## 这个仓库包含什么
 
@@ -18,11 +18,11 @@ A headless C++20 client for Minecraft Java Edition 1.21.11. It runs without a JV
 
 原生核心沿用作者 ESP32-P4 项目的代码和目录布局，普通构建所需的源码都在仓库内。无需开发板、ESP-IDF、Java 或游戏安装目录。可选的对照构建见[核心说明](vendor/native-client/SOURCE.md)。
 
-本仓库包含原生客户端和可选的 Python 资源包工具。网页控制台、多账号调度和断线重启策略由外部程序负责。仓库不含账号、线上配置、真实路线、游戏文件、皮肤或服务器资源包。示例坐标和菜单适用于离线测试，登录时不会自动执行路线。
+本仓库包含原生客户端、可选的本机网页控制台和 Python 资源包工具。多账号调度和断线重启策略由外部程序负责。仓库不含账号、线上配置、真实路线、游戏文件、皮肤或服务器资源包。示例坐标和菜单适用于离线测试，登录时不会自动执行路线。
 
 ## 快速构建
 
-使用支持 C++20 的编译器及标准库、CMake 3.16 以上版本、OpenSSL 的 libcrypto、zlib 和 POSIX 线程。Python 3.9 及以上版本用于可选的进程联测和资源包转换。
+使用支持 C++20 的编译器及标准库、CMake 3.16 以上版本、OpenSSL 的 libcrypto、zlib 和 POSIX 线程。Python 3.9 及以上版本用于可选的本机控制台、进程联测和资源包转换。
 
 在较新的 Debian 或 Ubuntu 上可以安装以下依赖。
 
@@ -48,6 +48,32 @@ cmake --build build --parallel 4
 (cd build && ctest --output-on-failure)
 ./build/astra-idle --help
 ```
+
+## 本地浏览器控制台
+
+先完成构建。以下示例连接自己管理、允许离线模式的本机测试服。没有测试服时可直接运行下一节的回环测试。
+
+```sh
+python3 -IB tools/local_console.py --client ./build/astra-idle --host 127.0.0.1 --port 25565 --nick LocalReader
+```
+
+1. 用同一台电脑的浏览器打开终端打印的地址，默认是 `http://127.0.0.1:8767/`。端口占用时加 `--listen 0` 自动选择。控制台只监听 IPv4 回环地址，请勿反向代理或转发端口。
+2. 区块就绪后点击「开启预览」。点击画面锁定鼠标，Esc 释放，WASD 移动，R 开关物品栏，F5 切换视角。支持修改键位、Shift 点击快速移动、发送聊天和斜杠命令。
+3. 可选择 240×180、480×360、960×720 和 20、30、60 FPS 目标。计数器统计浏览器绘制的帧数，静止时也可能包含重复画面。世界、背包和状态栏由本机 C++ 绘制，浏览器显示帧并处理输入。Python 标准库负责本机通信。
+4. 停止预览或隐藏标签页会停取画面。终端进程仍维持会话。再次查看时重新开启预览，结束整个客户端请在终端按 Ctrl+C。
+
+### 可选性能设置
+
+| 控制台启动参数 | 原生客户端参数 | 作用 |
+| --- | --- | --- |
+| `--cache low`（默认） | `--preview-cache-mib 0` | 保留基础表面缓存，不申请扩展内存。 |
+| `--cache performance` | `--preview-cache-mib 4` | **预览期间每个进程最多额外占用 4 MiB 缓存**，停止预览后释放。 |
+| `--cache N` | `--preview-cache-mib N` | N 为 1 至 16 的整数，单位 MiB。此预算只限制扩展缓存，进程还需要世界、网络、实体和帧缓冲内存。 |
+| `--adaptive-chunks` | `--adaptive-chunks` | 依据处理耗时、锁等待和世界内存预算，在每刻 1 至 4 个区块之间调整请求。默认固定为 2。开启后可能增加瞬时网络流量。 |
+
+扩展缓存适合反复经过相同区块的场景，无法保证所有场景都变快。卸载后只保留有限的表面数据和用于比对的方块副本。重新收到有效区块且坐标与方块内容完全匹配时才能复用，并检查邻接区段。光照与生物群系以当前数据为准。资源包切换时失效。分配失败时自动退回基础缓存。
+
+需要资源包时按[转换说明](docs/PACKS.md)初始化，再为控制台加 `--pack-root` 和缓存目录。可选的浏览器联测需要 Node.js、Playwright 和对应浏览器，运行 `python3 -IB tests/console_browser.py ./build/astra-idle`。默认 Chromium，可用环境变量 `CHROME` 指定可执行文件，或设 `ASTRA_WEBKIT=1` 使用 WebKit。联测自带模拟服。
 
 ## 本地联测
 
