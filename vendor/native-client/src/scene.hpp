@@ -1,6 +1,7 @@
 #pragma once
 #include "live_client.hpp"
 #include "world.hpp"
+#include "chunk_rate.hpp"
 #include "blocks.hpp"
 #include "entities.hpp"
 #include "block_decorations.hpp"
@@ -121,6 +122,8 @@ class Scene final : public Events {
     // allocating the rasterizer or frame caches.
     bool init_headless(size_t world_limit = 6u * 1024 * 1024, int world_radius = 4,
                        bool p4_disk_window = false);
+    // Connection thread, before play. Off preserves the fixed 2 chunks/tick.
+    void set_adaptive_chunks(bool enabled) { adaptive_chunks_ = enabled; }
     const Renderer& renderer() const { return renderer_; }
     void notice(const char* kind, const char* text) override { runtime_.print(kind, text); }
     void stats(const Statistics& m, size_t received, size_t requested) override;
@@ -137,6 +140,9 @@ class Scene final : public Events {
         uint32_t terrain = 0, entities = 0, hud = 0;
         bool reused = false, opaque = false;
     };
+    // Headless web previews retain dst between calls. Packing is read-only,
+    // in-place downsampling may overwrite its first quarter. Call
+    // materials_changed() before reusing the same address for other data.
     bool render(uint16_t* dst, RenderTimes* times = nullptr, unsigned hitbox_stride = 0);
     bool frame_motion() const { return frame_motion_; } // render thread only
     Entities::AttachmentCounts frame_attachments() const { return frame_entities_.attachment_counts(); }
@@ -148,8 +154,10 @@ class Scene final : public Events {
     using Lock = std::lock_guard<std::mutex>;
     Runtime& runtime_;
     bool headless_ = false;
-    size_t world_limit_ = 20u * 1024 * 1024;
-    int world_radius_ = 12;
+    bool adaptive_chunks_ = false;
+    uint8_t world_radius_ = 12;
+    uint32_t world_limit_ = 20u * 1024 * 1024;
+    ChunkRate chunk_rate_;
     SceneStats stats_;
     World terrain_;
     Renderer renderer_;
@@ -160,9 +168,11 @@ class Scene final : public Events {
         double x = 0, y = 0, z = 0;
         float yaw = 0, pitch = 0;
         uint32_t revision = 0;
-        int rows = 0;
-        unsigned textures = 0;
+        uint16_t rows = 0;
+        uint8_t textures : 4 = 0; // Four crafting faces.
+        uint8_t changes : 3 = 0;
         bool saved = false;
+        const uint16_t* retained = nullptr;
     } backdrop_;
     Entities entities_;
     Entities frame_entities_; // render thread only
@@ -201,7 +211,7 @@ class Scene final : public Events {
     const ServerPack* pack_ = nullptr;
     bool logged_in_ = false, positioned_ = false, loaded_ = false, got_center_ = false, batch_ = false;
     bool show_inventory_ = false, show_map_ = false;
-    int entity_ = 0, mode_ = 0, hover_ = -1, count_batch_ = 0;
+    int entity_ = 0, mode_ = 0, hover_ = -1;
     int32_t map_id_ = -1;
     uint8_t map_[128 * 128]{};
     struct Bar {
@@ -222,6 +232,6 @@ class Scene final : public Events {
     bool boss(In&);
     bool controls(Actions&, PlayReply);
     void draw_hud(uint16_t*, const View&, PreviewSlots&);
-    void composite_hud(uint16_t*, const View&, int rows);
+    bool composite_hud(uint16_t*, const View&, int rows);
 };
 } // namespace mc::live

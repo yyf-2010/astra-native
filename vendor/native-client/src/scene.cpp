@@ -282,6 +282,7 @@ void Scene::reset(const ServerPack* pack) {
     runtime_.player_list_reset();
     close_sign();
     last_tip_ = {};
+    chunk_rate_ = {};
     logged_in_ = positioned_ = loaded_ = batch_ = got_center_ = false;
     publish();
     {
@@ -314,6 +315,7 @@ bool Scene::enter(const Registry& registry, int dim, int mode, bool respawning) 
     }
     close_sign();
     last_tip_ = {};
+    chunk_rate_ = {};
     positioned_ = loaded_ = got_center_ = batch_ = false;
     publish();
     {
@@ -490,13 +492,19 @@ PlayHandling Scene::accept(int id, const uint8_t* data, size_t size, const Regis
     case 0x0c:
         if (batch_ || r.n) return bad;
         batch_ = true;
-        count_batch_ = 0;
         return ok;
     case 0x0b: {
-        if (!r.count(a, 1024) || r.n || !batch_ || a != count_batch_) return bad;
+        if (!r.count(a, ChunkRate::limit) || r.n || !batch_ || a != chunk_rate_.count()) return bad;
         batch_ = false;
         ++stats_.batches;
-        const uint8_t packet[] = {0x0a, 0x40, 0, 0, 0}; // two chunks/tick
+        const bool pressure = terrain_.bytes() >= world_limit_ - world_limit_ / 8;
+        const float rate = adaptive_chunks_ ? chunk_rate_.finish(pressure, player_.terrain_wait) : 2.f;
+        if (!adaptive_chunks_) chunk_rate_ = {};
+        uint32_t bits;
+        static_assert(sizeof(bits) == sizeof(rate));
+        std::memcpy(&bits, &rate, sizeof(bits));
+        const uint8_t packet[] = {0x0a, uint8_t(bits >> 24), uint8_t(bits >> 16),
+                                  uint8_t(bits >> 8), uint8_t(bits)};
         return reply.send(reply.context, packet, sizeof(packet)) && load_if_ready(reply) ? ok : bad;
     }
     case 0x5d:
@@ -541,6 +549,8 @@ PlayHandling Scene::accept(int id, const uint8_t* data, size_t size, const Regis
     case 0x52: {
         if (!logged_in_) return bad;
         int x=0, y=0, z=0;
+        const bool in_batch = batch_ && id == 0x2c;
+        if (in_batch && chunk_rate_.count() >= ChunkRate::limit) return bad;
         const bool check_break = loaded_ && id == 0x52 && player_.tracked_break(x,y,z);
         unsigned broken = 0;
         {
@@ -577,7 +587,8 @@ PlayHandling Scene::accept(int id, const uint8_t* data, size_t size, const Regis
             stats_.lock_us = std::max(stats_.lock_us, publication.wait);
             const unsigned total = unsigned(runtime_.frame_time_us() - start);
             flight_stage(0,2);
-            stats_.ingest_us = std::max(stats_.ingest_us, total - publication.wait);
+            if (in_batch) chunk_rate_.observe(total, publication.wait);
+            stats_.ingest_us = std::max(stats_.ingest_us, total - std::min(total, publication.wait));
             if (previous && previous != UINT16_MAX) {
                 const auto current = terrain_.block(x,y,z);
                 if (current != previous && current != UINT16_MAX &&
@@ -589,7 +600,6 @@ PlayHandling Scene::accept(int id, const uint8_t* data, size_t size, const Regis
         ++stats_.terrain_revision;
         if (id == 0x2c) {
             ++stats_.chunks;
-            if (batch_) ++count_batch_;
             return load_if_ready(reply) ? ok : bad;
         }
         if (id == 0x52) ++stats_.updates;
@@ -1181,12 +1191,13 @@ void Scene::draw_hud(uint16_t* out, const View& v, PreviewSlots& icons) {
 #endif
     inventory_.render(out, hover_, show_inventory_, &icons);
 }
-void Scene::composite_hud(uint16_t* dst, const View& v, int rows) {
+// Only the scaled web overlay has bounded writes above the skipped rows.
+bool Scene::composite_hud(uint16_t* dst, const View& v, int rows) {
     PreviewSlots icons;
     if constexpr (Renderer::scale == 1) {
         draw_hud(dst,v,icons);
         icons.paint(dst,1);
-        return;
+        return false;
     }
     // Preserve P4's logical slot hitboxes. Only the overlay uses the small
     // grid. Leave all untouched terrain and entity samples at full resolution.
@@ -1199,10 +1210,10 @@ void Scene::composite_hud(uint16_t* dst, const View& v, int rows) {
             // or a previous menu: no old glyphs or uninitialized pixels.
             std::fill(dst+rows*w,dst+Renderer::height*w,uint16_t{});
             PreviewHud{dst}.aim(v);
-            return;
+            return true;
         }
         PreviewHud{dst}.draw(inventory_,v,survival(v),icons);
-        return;
+        return true;
     }
     uint16_t hud[ASTRA_FRAME_HEIGHT*ASTRA_FRAME_WIDTH]{};
     if (!opaque)
@@ -1219,6 +1230,7 @@ void Scene::composite_hud(uint16_t* dst, const View& v, int rows) {
         }
     }
     icons.paint(dst,s);
+    return false;
 }
 void Scene::release_preview() {
     {
@@ -1227,6 +1239,8 @@ void Scene::release_preview() {
     }
     renderer_.release();
     backdrop_.saved=false;
+    backdrop_.retained=nullptr;
+    backdrop_.changes=0;
     backdrop_.pixels.reset();
     frame_entities_.release_preview();
     frame_entities_.reset(-1);
@@ -1234,6 +1248,10 @@ void Scene::release_preview() {
     entities_.release_preview();
 }
 bool Scene::render(uint16_t* dst, RenderTimes* times,unsigned hitbox_stride) {
+    // Consume once. Opaque HUD, rejected samples and failed draws must
+    // never leave a partial frame eligible for selective restoration.
+    const bool retained=backdrop_.retained==dst;
+    backdrop_.retained=nullptr;
     frame_motion_=false;
     flight_stage(2,2);
     const View v = frame_view(true);
@@ -1299,6 +1317,9 @@ bool Scene::render(uint16_t* dst, RenderTimes* times,unsigned hitbox_stride) {
         const bool same = bg.pixels.data && bg.revision == revision && bg.textures == textures && bg.rows == rows &&
                           x == bg.x && y == bg.y && z == bg.z && yaw == bg.yaw && pitch == bg.pitch;
         const bool animated=preview_motion && preview_motion->advance(visual_tick);
+        // P4 adaptive save: make the first repeat cheap, then back off
+        // after four consecutive changes during travel or chunk loading.
+        bg.changes = same ? 0 : std::min(4, bg.changes+1);
         reused = same && bg.saved && !animated;
         if (!reused) {
             if (preview_motion) preview_motion->begin_draw();
@@ -1309,10 +1330,11 @@ bool Scene::render(uint16_t* dst, RenderTimes* times,unsigned hitbox_stride) {
             appends.unlock();
             flight_stage(2,4);
             renderer_.render(frame.view(),x,y,z,yaw,pitch,dst,rows);
-            if (!renderer_.frame_ready()) return false;
-            // Only populate after two identical views. Continuous motion
-            // pays no extra bandwidth for a frame that will not be reused.
-            bg.saved = same;
+            if (!renderer_.frame_ready()) {
+                bg.saved=false;
+                return false;
+            }
+            bg.saved = bg.pixels.data && (same || (headless_ && bg.changes<4));
             bg.x = x; bg.y = y; bg.z = z; bg.yaw = yaw; bg.pitch = pitch;
             bg.revision = revision;
             bg.rows = rows;
@@ -1321,7 +1343,21 @@ bool Scene::render(uint16_t* dst, RenderTimes* times,unsigned hitbox_stride) {
     }
     flight_stage(2,6);
     const size_t bytes = rows * Renderer::width * sizeof(*dst);
-    if (reused) std::memcpy(dst, backdrop_.pixels.data, bytes);
+    if (reused && retained) {
+        constexpr int w=Renderer::width, s=Renderer::scale;
+        constexpr int prefix=w*Renderer::height/4;
+        static_assert(prefix%16==0);
+        const auto* src=reinterpret_cast<const uint16_t*>(backdrop_.pixels.data);
+        // The previous request may have compacted a half-resolution frame
+        // in place. Restore that prefix even when this request is full size.
+        std::memcpy(dst,src,prefix*sizeof(*dst));
+        frame_entities_.restore_overlay(dst,src,prefix,rows*w);
+        // PreviewHud::aim (including mining) and the optional breath meter.
+        for (int y=84*s; y<100*s; ++y)
+            std::memcpy(dst+y*w+110*s,src+y*w+110*s,20*s*sizeof(*dst));
+        for (int y=144*s; y<150*s; ++y)
+            std::memcpy(dst+y*w+148*s,src+y*w+148*s,84*s*sizeof(*dst));
+    } else if (reused) std::memcpy(dst, backdrop_.pixels.data, bytes);
     else if (backdrop_.saved) std::memcpy(backdrop_.pixels.data, dst, bytes);
     const auto terrain_end = times ? runtime_.frame_time_us() : 0;
     uint32_t ms;
@@ -1341,7 +1377,8 @@ bool Scene::render(uint16_t* dst, RenderTimes* times,unsigned hitbox_stride) {
         Lock l(hud_lock_);
         // A menu can open while terrain and entities are being drawn.
         if (!accepted()) return false;
-        composite_hud(dst,v,rows);
+        if (composite_hud(dst,v,rows) && ASTRA_FRAME_WIDTH==240 && headless_ && backdrop_.saved)
+            backdrop_.retained=dst;
     }
     if (times) *times = {uint32_t(terrain_end-start), uint32_t(entities_end-terrain_end),
                          uint32_t(runtime_.frame_time_us()-entities_end), reused, false};

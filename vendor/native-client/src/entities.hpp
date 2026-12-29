@@ -79,6 +79,8 @@ public:
     void release_preview() { scratch_.reset(); tracks_.reset(); crosshair_.depth=0; }
     bool presenting() const { return tracks_.p!=nullptr; }
     bool capture(Entities& frame,uint32_t ms);
+    // Restore previous overlay runs before capture/draw replaces the mask.
+    void restore_overlay(uint16_t* dst, const uint16_t* terrain, int first, int end) const;
     bool visible_motion() const { return visible_motion_; }
     // Aggregate render paths before screen culling. No IDs, model names,
     // positions or packet data. Read on the preview owner after draw().
@@ -221,6 +223,8 @@ private:
     };
     mutable External<Scratch,true> scratch_;
     mutable Crosshair crosshair_{};
+    enum class Coverage : uint8_t { empty, masked, full };
+    mutable Coverage coverage_ = Coverage::empty;
     mutable bool visible_motion_=false;
     mutable AttachmentCounts attachment_counts_{};
 };

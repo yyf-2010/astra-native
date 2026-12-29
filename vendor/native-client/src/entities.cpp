@@ -2155,10 +2155,29 @@ bool Entities::locate(size_t index,Entry& actor,const Entry* self,unsigned depth
     return true;
 }
 
+void Entities::restore_overlay(uint16_t* dst, const uint16_t* terrain, int first, int end) const {
+    if (coverage_ == Coverage::empty || first >= end) return;
+    if (coverage_ == Coverage::full || !scratch_.p) {
+        std::memcpy(dst+first,terrain+first,(end-first)*sizeof(*dst));
+        return;
+    }
+    // Four adjacent mask words cover 128 bytes of RGB565. Fixed-size
+    // copies avoid a memcpy call for each short run on thin silhouettes.
+    const auto* mask=scratch_->written;
+    int k=first;
+    for (;k+64<=end;k+=64) {
+        uint64_t group;
+        std::memcpy(&group,mask+k/16,sizeof(group));
+        if (group) std::memcpy(dst+k,terrain+k,64*sizeof(*dst));
+    }
+    if (k<end) std::memcpy(dst+k,terrain+k,(end-k)*sizeof(*dst));
+}
+
 void Entities::draw(const Renderer& renderer, double eye_x, double eye_y, double eye_z,
                     float yaw, float pitch, uint16_t* out, uint32_t ms, const Avatar* avatar,
                     const BlockDecorations* extras,unsigned hitbox_stride) const {
     crosshair_.depth = 0;
+    coverage_=Coverage::empty;
     visible_motion_=false;
     attachment_counts_={};
     if (!avatar && scratch_.p) scratch_->local_swim=-1;
@@ -2391,7 +2410,7 @@ void Entities::draw(const Renderer& renderer, double eye_x, double eye_y, double
     for (const auto& impact : impacts_)
         if (impact.id >= 0 && ms - impact.ms < 440) flashes[num_flashes++] = impact.id;
     const float camera_yaw = wrap(yaw);
-    bool motion[2]{};
+    bool motion[2]{}, filtered[2]{};
     renderer.overlay(sides == 3 && total >= 45, [&](int first, int last) {
         Raster raster{renderer.depth_image(), view, out, depth_, written_, crosshair_.owner,
                       first, last, rows, dense ? covered_ : nullptr};
@@ -2613,6 +2632,9 @@ void Entities::draw(const Renderer& renderer, double eye_x, double eye_y, double
             }
             fishing_line(raster,hook_pos,rod);
         }
+        // Alpha blending leaves depth untouched. Diagnostic lines, including
+        // hitboxes, do mark written and need no special handling.
+        filtered[first!=0]=pending!=0;
         raster.filter_pass=true;
         raster.defer_filters=false;
         raster.hurt=false;
@@ -2641,6 +2663,7 @@ void Entities::draw(const Renderer& renderer, double eye_x, double eye_y, double
             }
         }
     });
+    coverage_ = extras || filtered[0] || filtered[1] ? Coverage::full : Coverage::masked;
     visible_motion_=motion[0] || motion[1];
 }
 
