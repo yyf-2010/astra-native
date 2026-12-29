@@ -623,7 +623,19 @@ void MC_RASTER_IRAM Renderer::Data::face(const Voxel& b, int axis, float plane, 
         const float start = cam.row[y][axis];
         const float* row = zbuf + y * w;
         int x = left;
-        while (x < right && std::abs(start + x * dn) * row[x] < distance_to_plane) ++x;
+        if (material == Material::Water && filtered && !preview_blocks && !preview_motion) {
+            // The nearest transparent sample also hides later water.
+            // Keep ties for the normal per-pixel depth test.
+            for (; x < right; ++x) {
+                const float n = std::abs(start + x * dn);
+                if (n * row[x] < distance_to_plane) continue;
+                const int i = y * w + x;
+                if (!(filter_mask[i >> 5] & (1u << (i & 31))) ||
+                    !(n * filters[i].depth < distance_to_plane)) break;
+            }
+        } else {
+            while (x < right && std::abs(start + x * dn) * row[x] < distance_to_plane) ++x;
+        }
         if (x < right) {
             scan.edge[a > e][y] = uint16_t(x);
             break;
