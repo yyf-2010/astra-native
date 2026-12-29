@@ -1052,6 +1052,29 @@ void Renderer::Data::build_group(SurfaceGroup& g, Cell low, World::SectionView s
         }
     }
 
+    // Only plain source water. Stay within this section so the page's
+    // own generation covers every dependency, including diagonal cells.
+    // Above fills this cell, this cell fills the one below, and each
+    // horizontal neighbor needs its own water above to hide the full side.
+    constexpr uint16_t source = 86;
+    if (!preview_blocks && !preview_motion && (complex[0] | complex[1])) {
+        for (unsigned word = 0; word < 2; ++word) {
+            for (uint32_t bits = complex[word]; bits; bits &= bits - 1) {
+                const unsigned bit = __builtin_ctz(bits);
+                const unsigned i = offset(32 * word + bit);
+                const unsigned x = i & 15, z = (i >> 4) & 15, y = i >> 8;
+                if (!x || x == 15 || !y || y == 15 || !z || z == 15) continue;
+                const auto full_source = [&](unsigned cell) {
+                    return section.block(cell) == source && section.block(cell + 256) == source;
+                };
+                if (full_source(i) && section.block(i - 256) == source &&
+                    full_source(i - 1) && full_source(i + 1) &&
+                    full_source(i - 16) && full_source(i + 16))
+                    complex[word] &= ~(1u << bit);
+            }
+        }
+    }
+
     uint32_t faces[6][2] = {};
     const uint64_t cells = solid[0] | (uint64_t(solid[1]) << 32);
     if (cells) {
