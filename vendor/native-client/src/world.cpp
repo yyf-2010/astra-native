@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -261,6 +262,22 @@ struct Palette {
             const unsigned raw = (unsigned(data[6]) * 256 + data[7]) & mask;
             if (raw >= bound) return false;
             first = ids[raw];
+            // A wider wire palette can still fit in four bits locally.
+            // Only width 4 packs exactly two adjacent indices per byte.
+            if constexpr (layout == Layout::nibble_indices) {
+                if (bits == 4) {
+                    for (unsigned j = 0; j < size / 2; ++j) {
+                        const uint8_t pair = data[j ^ 7u]; // Reverse each BE long.
+                        const unsigned lo = pair & 15u, hi = pair >> 4;
+                        if (lo >= bound || hi >= bound) return false;
+                        changes += (ids[lo] != first) + (ids[hi] != first);
+                        indices[j] = pair;
+                    }
+                    *baseline = first;
+                    *different = uint16_t(changes);
+                    return true;
+                }
+            }
         }
         unsigned i = 0;
         while (i < size) {
@@ -530,10 +547,87 @@ struct World::Decoder {
         if (!s.different) w.release_states(s);
     }
 
-    bool block_states(const Palette& palette, Reader& data, Section* section) {
+    // Fixed widths let the compiler unroll comparisons within a long.
+    // Ignore only the unused high bits and the padding in the last long.
+    template<unsigned bits, class T>
+    static bool equal_entries(const uint8_t* packed, const T* live) {
+        constexpr unsigned per = 64 / bits;
+        unsigned i = 0;
+        for (; i + per <= cells; i += per, packed += 8) {
+            uint64_t expected = 0;
+            for (unsigned j = 0; j < per; ++j)
+                expected |= uint64_t(live[i+j]) << (j * bits);
+            if ((be64(packed) & (UINT64_MAX >> (64 % bits))) != expected) return false;
+        }
+        if constexpr (cells % per) {
+            uint64_t word = be64(packed);
+            for (; i < cells; ++i, word >>= bits)
+                if ((word & ((1u << bits) - 1)) != live[i]) return false;
+        }
+        return true;
+    }
+
+    // Match the current representation, never a remembered packet. Equality
+    // with validated live indices under the same palette proves every index
+    // is in range. On any mismatch leave the reader for the normal decoder.
+    static bool matches(const Palette& p, Reader& data, const Section& old) {
+        if (!p.bits) return !old.blocks && old.uniform == p.ids[0];
+        if (!old.blocks) return false;
+        const unsigned per = 64 / p.bits;
+        const unsigned bytes = ((cells + per - 1) / per) * 8;
+        const auto* packed = data.take(bytes);
+        if (!packed) return false;
+        if (p.bits == 15) return !old.palette_size && equal_entries<15>(packed, old.blocks);
+        const auto* indices = reinterpret_cast<const uint8_t*>(old.blocks + old.palette_size);
+        if (old.palette_size) {
+            if (old.palette_size != p.count ||
+                std::memcmp(old.blocks, p.ids, p.count * sizeof(uint16_t))) return false;
+            if (std::endian::native == std::endian::little &&
+                (p.bits == 4 || (p.bits == 8 && p.count > 16))) {
+                for (unsigned i = 0; i < bytes; i += 8) {
+                    uint64_t live;
+                    std::memcpy(&live, indices + i, sizeof live);
+                    if (be64(packed + i) != live) return false;
+                }
+                return true;
+            }
+            if (p.count > 16) {
+                if (p.bits == 5) return equal_entries<5>(packed, indices);
+                if (p.bits == 6) return equal_entries<6>(packed, indices);
+                if (p.bits == 7) return equal_entries<7>(packed, indices);
+            }
+        }
+        const unsigned mask = (1u << p.bits) - 1;
+        for (unsigned i = 0; i < cells; packed += 8) {
+            uint64_t word = be64(packed);
+            const unsigned end = std::min(cells, i + per);
+            for (; i < end; ++i, word >>= p.bits) {
+                const unsigned raw = unsigned(word) & mask;
+                if (old.palette_size) {
+                    const unsigned live = p.count > 16 ? indices[i]
+                        : (indices[i >> 1] >> (4 * (i & 1))) & 15;
+                    if (raw != live) return false;
+                } else if (raw >= p.count || p.ids[raw] != old.blocks[i]) return false;
+            }
+        }
+        return true;
+    }
+
+    bool block_states(const Palette& palette, Reader& data, Section* section, const Section* old) {
         using Layout = Palette::Layout;
         if (!section) return palette.unpack<Layout::validate>(data, cells, max_state + 1);
         Section& s = *section;
+        Reader probe = data;
+        if (old && !old->local_light &&
+            (!w.compact_states_ || !palette.bits || old->palette_size == palette.count) &&
+            matches(palette, probe, *old)) {
+            // Leave generation zero to defer ownership transfer until commit.
+            data = probe;
+            s.uniform = old->uniform;
+            s.different = old->different;
+            return true;
+        }
+        s.generation = next_generation();
         if (!palette.bits) {
             s.uniform = palette.ids[0];
             return true;
@@ -558,7 +652,7 @@ struct World::Decoder {
         return valid;
     }
 
-    bool sections(Reader data, Section* column) {
+    bool sections(Reader data, Section* column, const Section* old) {
         Palette palette;
         for (unsigned i = 0; i < w.height_ / 16; ++i) {
             const uint8_t* count = data.take(2);
@@ -567,7 +661,7 @@ struct World::Decoder {
             // Real generated terrain included 4097, 4250 and 5044 here.
             Section* s = column ? column + i : nullptr;
             if (!count || unsigned(count[0]) * 256 + count[1] > 2 * cells ||
-                !palette.read(data, false) || !block_states(palette, data, s) ||
+                !palette.read(data, false) || !block_states(palette, data, s, old ? old + i : nullptr) ||
                 !palette.read(data, true) || !palette.unpack_biomes(data, s ? s->biomes : nullptr)) return false;
         }
         return !data.left;
@@ -623,15 +717,11 @@ struct World::Decoder {
         Section** dest = w.slot(cx, cz);
         Section* next = dest ? w.allocate<Section>(w.height_ / 16 + 1) : nullptr;
         if (dest && !next) return false;
-        if (!lights(next) || !sections(data, next)) {
+        if (!lights(next) || !sections(data, next, dest ? *dest : nullptr)) {
             w.destroy(next);
             return false;
         }
-        if (dest) {
-            w.link_sky(next);
-            for (unsigned j = 0; j < w.height_ / 16; ++j)
-                next[j].generation = next_generation();
-        }
+        if (dest) w.link_sky(next);
         // Until this point no section reachable by a frame has been changed.
         // The decoder is the sole writer, so dest cannot move during staging.
         // The frame holds its own table. A genuinely new column may be
@@ -640,7 +730,17 @@ struct World::Decoder {
         if (acquire) (append && additive ? append : acquire)(guard);
         ++w.revision_;
         if (dest) {
-            if (!*dest) ++w.columns_;
+            if (!*dest) {
+                ++w.columns_;
+            } else {
+                for (unsigned j = 0; j < w.height_ / 16; ++j) {
+                    if (next[j].generation) continue;
+                    Section& old = (*dest)[j];
+                    next[j].generation = old.generation;
+                    next[j].blocks = std::exchange(old.blocks, nullptr);
+                    next[j].palette_size = std::exchange(old.palette_size, 0);
+                }
+            }
             w.destroy(*dest);
             *dest = next;
             w.trim();

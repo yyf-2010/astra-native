@@ -51,7 +51,7 @@ public:
     // frame's read lock. Generation zero denotes a missing section.
     struct SectionView {
         const uint16_t* states; // Non-null for nonuniform sections. Use block() to read cells.
-        unsigned generation;
+        unsigned generation; // May survive a validated block match. Views still expire on mutation.
         uint16_t uniform;
         uint16_t palette_size = 0;
         bool local_light = false;
